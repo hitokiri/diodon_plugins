@@ -15,6 +15,9 @@ portapapeles GTK+) desarrollados en **Python** vía libpeas.
 ├── secret-filter/          # enmascara/bloquea secretos por contenido
 │   ├── secret-filter.plugin
 │   └── secret_filter.py
+├── history-export/         # exporta el historial a JSONL
+│   ├── history-export.plugin
+│   └── history_export.py
 ├── test/
 │   ├── mock-ollama.py      # mock de la API de Ollama para probar sin modelo
 │   ├── probe/              # sondas de diagnóstico del loader
@@ -256,8 +259,39 @@ printf 'key: AKIAIOSFODNN7EXAMPLE' | xclip -selection clipboard
 
 - `mask` es visual: el contenido real sigue en el historial y se pega al
   hacer clic. Para que no se quede, usa `block`.
-- La búsqueda de Diodon podría mostrar texto sin enmascarar (no pasa por
-  el menú procesado).
+- La búsqueda de Diodon mostraría texto sin enmascarar — y no hay forma
+  de enmascararla: la UI de búsqueda no está expuesta en el typelib
+  (solo existe `get_items_by_search_query` en el Controller).
+
+## Plugin: history-export
+
+Exporta el historial del portapapeles a **JSONL** (un item por línea)
+para respaldo, auditoría o migración:
+
+```bash
+diodon export                     # -> ~/diodon-history-<timestamp>.jsonl
+diodon export /ruta/salida.jsonl
+```
+
+Cada línea es un JSON:
+
+```json
+{"origin": "/usr/libexec/gnome-terminal-server", "checksum": "…",
+ "label": "…", "category": "text", "type": "text", "text": "contenido"}
+```
+
+- `type: "text"` trae el contenido real en `text`; los demás payloads
+  salen como metadatos (`type: "image"` + `mime_type`).
+- El orden es del más reciente al más antiguo.
+- **AVISO**: el archivo contiene el texto REAL del portapapeles (con
+  posibles secretos incluidos) — trátalo como confidencial. El log del
+  plugin nunca registra contenido, solo conteos y rutas.
+
+Limitación: el export no incluye fecha — Diodon 1.13 devuelve NULL en
+`get_date_copied()` para los items cargados del historial (el plugin lo
+intenta de todas formas por compatibilidad futura).
+
+Logs: `~/.local/state/diodon/history-export.log`.
 
 ## Desarrollo
 
@@ -326,10 +360,12 @@ Cosas rotas/inesperadas encontradas en el camino (Ubuntu 24.04, Diodon
 7. **`Gio.Notification.new()` acepta solo el título.** El cuerpo se fija
    con `set_body()`; pasar dos argumentos lanza `TypeError`.
 
-8. **El menú muestra solo los ~10 items más recientes.** Los más antiguos
-   del historial salen del menú (siguen almacenados) — por eso el menú y
-   el historial pueden no cuadrar 1:1; los plugins que necesitan el texto
-   completo mapean por posición con validación por prefijo y fallback.
+8. **El historial es limitado (~10 items).** `ClipboardConfiguration`
+   tiene la propiedad `recent-items-size`; lo que excede el límite se
+   descarta (no es solo el menú lo que se acota). En momentitos de
+   alta/baja el menú y el historial pueden no cuadrar 1:1; los plugins
+   que necesitan el texto completo mapean por posición con validación
+   por prefijo y fallback.
 
 9. **`Gio.FileMonitor` emite varios `changed` por una sola escritura.**
    Un `json.dump` puede disparar 2-3 recargas de configuración; ambos
@@ -343,6 +379,8 @@ Cosas rotas/inesperadas encontradas en el camino (Ubuntu 24.04, Diodon
       (10 patrones builtin + regex propios, detección sobre texto completo)
 - [x] url-guard: purga del historial de items existentes con `block`
       (al activar y al recargar config, con debounce)
+- [x] `history-export`: exportar el historial a JSONL (`diodon export`)
 - [ ] Prueba con el modelo real de Ollama (cuando el sistema esté libre)
-- [ ] url-guard: enmascarar en búsqueda
-- [ ] Posibles: exportar historial, OCR de imágenes, snippets
+- [ ] ~~url-guard: enmascarar en búsqueda~~ descartado: la UI de búsqueda
+      de Diodon no está expuesta en el typelib
+- [ ] Posibles: OCR de imágenes, snippets

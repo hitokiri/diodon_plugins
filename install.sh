@@ -20,7 +20,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 PLUGINS_DIR="$HOME/.local/share/diodon/plugins"
 LOADERS_DIR="$HOME/.local/lib/peas-loaders"
 GIR_DIR="$HOME/.local/share/gir-1.0"
-PLUGINS=(ollama-translate url-guard secret-filter)   # nuevos plugins aquí
+PLUGINS=(ollama-translate url-guard secret-filter history-export)   # nuevos plugins aquí
 
 # --- 1. typelib de Diodon ---------------------------------------------------
 GIR="/usr/share/gir-1.0/Diodon-1.0.gir"
@@ -51,6 +51,12 @@ for plugin in "${PLUGINS[@]}"; do
     MODULES+=("$module")
     echo "[2/5] plugin enlazado: $plugin (módulo: $module)"
 done
+
+# módulo compartido entre plugins (los plugins lo importan por sys.path)
+if [ -f "$SRC/diodon_common.py" ]; then
+    cp "$SRC/diodon_common.py" "$PLUGINS_DIR/diodon_common.py"
+    echo "[2/5] módulo compartido instalado: diodon_common.py"
+fi
 
 # --- 3. shim del loader de python --------------------------------------------
 SYS_LOADER="/usr/lib/x86_64-linux-gnu/libpeas-1.0/loaders/libpython3loader.so"

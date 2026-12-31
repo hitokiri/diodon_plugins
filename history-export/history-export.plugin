@@ -1,0 +1,7 @@
+[Plugin]
+Module=history_export
+Loader=python
+Name=History Export
+Description=Exporta el historial del portapapeles a JSONL (diodon export)
+Authors=hiko
+Copyright=Copyright © 2026 hiko

@@ -22,10 +22,16 @@ from gi.repository import GObject, Peas, Diodon, GLib, Gio  # noqa: E402
 
 import json
 import os
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+
+# diodon_common vive en la raíz de plugins (install.sh lo copia ahí)
+sys.path.insert(
+    0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from diodon_common import register_cli_action, unpack_action_args  # noqa: E402
 
 CONFIG_DIR = os.path.join(
     os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')),
@@ -297,39 +303,13 @@ class OllamaTranslatePlugin(GObject.Object, Peas.Activatable):
     # ------------------------------------------------------------------
 
     def _register_app_action(self):
-        try:
-            app = Gio.Application.get_default()
-            if app is None:
-                log('no default GApplication; manual command unavailable')
-                return
-            action = Gio.SimpleAction.new(
-                'translate', GLib.VariantType.new('as'))
-            action.connect('activate', self._on_translate_activated)
-            app.add_action(action)
-            self._app_action = action
-            try:
-                descs = self.controller.get_command_descriptions()
-                descs['translate'] = (
-                    'Translate the current clipboard item '
-                    '(or given text) with Ollama')
-            except Exception as e:
-                log('could not add command description: %s' % e)
-            log("command registered: 'diodon translate [text...]'")
-        except Exception as e:
-            log('could not register app action: %s' % e)
+        self._app_action = register_cli_action(
+            self.controller, 'translate', self._on_translate_activated,
+            'Translate the current clipboard item (or given text) with '
+            'Ollama', log)
 
     def _on_translate_activated(self, action, parameter):
-        args = []
-        try:
-            if parameter is not None:
-                unpacked = parameter.unpack()
-                if isinstance(unpacked, (list, tuple)):
-                    args = [str(p) for p in unpacked]
-                elif unpacked is not None:
-                    args = [str(unpacked)]
-        except Exception as e:
-            log('bad action parameter: %s' % e)
-        self._handle_translate(args)
+        self._handle_translate(unpack_action_args(parameter))
 
     def _handle_translate(self, args):
         try:

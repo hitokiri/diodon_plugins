@@ -35,8 +35,14 @@ import fnmatch
 import json
 import os
 import re
+import sys
 import time
 from urllib.parse import urlparse
+
+# diodon_common vive en la raíz de plugins (install.sh lo copia ahí)
+sys.path.insert(
+    0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from diodon_common import make_debounced_callback  # noqa: E402
 
 CONFIG_DIR = os.path.join(
     os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')),
@@ -269,7 +275,8 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
         self.config = load_config()
         self.controller = self.object
         self._config_monitor = None
-        self._config_debounce = None
+        self._config_debounce_cb = make_debounced_callback(
+            self._reload_config)
 
         self._menu_id = self.controller.connect(
             'on-recent-menu-changed', self._on_menu_changed)
@@ -301,11 +308,8 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
                 self.controller.disconnect(self._add_id)
             if self._config_monitor is not None:
                 self._config_monitor.cancel()
-            if getattr(self, '_config_debounce', None):
-                try:
-                    GLib.source_remove(self._config_debounce)
-                except Exception:
-                    pass
+            if getattr(self, '_config_debounce_cb', None) is not None:
+                self._config_debounce_cb.cancel()
             log('deactivated')
         except Exception as e:
             log('deactivate error: %s' % e)
@@ -320,34 +324,24 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
             gfile = Gio.File.new_for_path(CONFIG_PATH)
             self._config_monitor = gfile.monitor_file(
                 Gio.FileMonitorFlags.NONE, None)
-            self._config_monitor.connect('changed', self._on_config_changed)
+            self._config_monitor.connect(
+                'changed', self._config_debounce_cb)
         except GLib.Error as e:
             log('cannot watch config file: %s' % e)
 
-    def _on_config_changed(self, *args):
-        # una sola escritura puede generar varios eventos 'changed':
-        # debounce para no repetir el trabajo (la purga es cara)
-        if self._config_debounce is not None:
-            try:
-                GLib.source_remove(self._config_debounce)
-            except Exception:
-                pass
-        self._config_debounce = GLib.timeout_add(400, self._reload_config)
-
     def _reload_config(self):
-        self._config_debounce = None
+        # lo invoca el callback con debounce de diodon_common (una
+        # escritura de config puede generar varios eventos 'changed')
         self.config = load_config()
         log('config reloaded (rules=%d)' % len(self.config.get('rules', [])))
-        if not self.config.get('enabled', True):
-            return False
-        try:
-            menu = self.controller.get_recent_menu()
-            if menu is not None:
-                self._process_menu(menu)
-        except Exception as e:
-            log('could not reprocess menu: %s' % e)
-        self._purge_existing()
-        return False
+        if self.config.get('enabled', True):
+            try:
+                menu = self.controller.get_recent_menu()
+                if menu is not None:
+                    self._process_menu(menu)
+            except Exception as e:
+                log('could not reprocess menu: %s' % e)
+            self._purge_existing()
 
     def _on_menu_changed(self, controller, menu):
         if not self.config.get('enabled', True):

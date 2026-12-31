@@ -10,7 +10,7 @@ jobs:
     name: Python (sintaxis)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Compilar todos los plugins
         run: >-
           python3 -m py_compile
@@ -24,7 +24,7 @@ jobs:
     name: Security (osv-scanner + semgrep)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Compilar imagen
         run: docker build -q -f security/Dockerfile -t diodon-security security
       - name: Auditorías y semgrep

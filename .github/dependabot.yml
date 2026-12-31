@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  # El proyecto aún no tiene manifiestos pip (usa los bindings GI del
+  # sistema); al agregar requirements.txt o lockfiles, descomentar:
+  #
+  # - package-ecosystem: "pip"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"

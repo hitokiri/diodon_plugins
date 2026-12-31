@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    name: Python (sintaxis)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compilar todos los plugins
+        run: >-
+          python3 -m py_compile
+          diodon_common.py
+          history-export/history_export.py
+          ollama-translate/ollama_translate.py
+          url-guard/url_guard.py
+          secret-filter/secret_filter.py
+
+  security:
+    name: Security (osv-scanner + semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compilar imagen
+        run: docker build -q -f security/Dockerfile -t diodon-security security
+      - name: Auditorías y semgrep
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/workspace" diodon-security

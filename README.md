@@ -305,6 +305,38 @@ Logs: `~/.local/state/diodon/history-export.log`.
 - Activar/desactivar: `gsettings set net.launchpad.Diodon.plugins
   active-plugins "['ollama_translate']"`.
 
+## Seguridad
+
+Cadena de revisión de seguridad (código + dependencias), inspirada en la
+del proyecto Vaultix:
+
+- **SonarQube** (código): análisis estático con el escáner Python. Desde
+  la raíz del repo: `sonar-scanner -Dsonar.token="$SONAR_TOKEN"` (la
+  configuración está en `sonar-project.properties`; el gate del proyecto
+  no evalúa coverage ni duplicación).
+- **semgrep** (código): reglas de seguridad `p/python` +
+  `p/security-audit` dentro de la imagen de `security/`. Por defecto solo
+  reporta; `SEMGREP_GATE=1` lo convierte en blocker del job.
+- **osv-scanner** (dependencias): audita advisories de OSV.dev. El repo
+  aún no tiene manifiestos pip (usa los bindings GI del sistema), así que
+  hoy no hay nada que auditar; el chequeo se activará solo al agregar
+  `requirements.txt` o lockfiles.
+- **Dependabot** (`.github/dependabot.yml`): actualizaciones semanales de
+  las actions de GitHub; el ecosistema `pip` queda comentado hasta que
+  haya manifiestos.
+- **CI** (`.github/workflows/ci.yml`): en cada push a `main` y en PR corre
+  la verificación de sintaxis Python y el job `security`, que compila
+  `security/Dockerfile` y ejecuta osv-scanner + semgrep sobre el repo.
+
+Para correr la cadena de seguridad en local:
+
+```sh
+docker build -q -f security/Dockerfile -t diodon-security security
+docker run --rm -v "$PWD:/workspace" diodon-security
+# con semgrep como blocker:
+docker run --rm -e SEMGREP_GATE=1 -v "$PWD:/workspace" diodon-security
+```
+
 ## Notas técnicas
 
 Cosas rotas/inesperadas encontradas en el camino (Ubuntu 24.04, Diodon

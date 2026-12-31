@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 # diodon_common vive en la raíz de plugins (install.sh lo copia ahí)
 sys.path.insert(
@@ -251,6 +252,12 @@ class OllamaTranslatePlugin(GObject.Object, Peas.Activatable):
 
     def _call_ollama(self, text):
         url = self.config['ollama_url'].rstrip('/') + '/api/generate'
+        # Endurecimiento: la url viene del config del usuario; restringirla
+        # a http/https impide que file:// u otro esquema acceda a archivos
+        scheme = urlparse(url).scheme
+        if scheme not in ('http', 'https'):
+            raise ValueError(
+                'ollama_url debe ser http/https (es %r)' % scheme)
         payload = {
             'model': self.config['model'],
             'system': SYSTEM_PROMPT.format(
@@ -265,6 +272,9 @@ class OllamaTranslatePlugin(GObject.Object, Peas.Activatable):
             url,
             data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
             headers={'Content-Type': 'application/json'})
+        # URL endurecida arriba (scheme validado a http/https): el aviso de
+        # semgrep por url dinámica es falso positivo en este modelo de amenaza
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         with urllib.request.urlopen(
                 req, timeout=self.config.get('timeout', 120)) as resp:
             data = json.loads(resp.read().decode('utf-8'))

@@ -28,8 +28,11 @@ import gi
 
 gi.require_version('Diodon', '1.0')
 gi.require_version('Gtk', '3.0')
+gi.require_version('Pango', '1.0')
 gi.require_version('Peas', '1.0')
-from gi.repository import GObject, Peas, Diodon, GLib, Gio, Gtk, Gdk  # noqa: E402
+gi.require_version('PeasGtk', '1.0')
+from gi.repository import (  # noqa: E402
+    GObject, Peas, PeasGtk, Diodon, GLib, Gio, Gtk, Gdk, Pango)
 
 import fnmatch
 import json
@@ -42,7 +45,7 @@ from urllib.parse import urlparse
 # diodon_common vive en la raíz de plugins (install.sh lo copia ahí)
 sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from diodon_common import make_debounced_callback  # noqa: E402
+from diodon_common import make_debounced_callback, register_cli_action  # noqa: E402
 
 CONFIG_DIR = os.path.join(
     os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')),
@@ -70,6 +73,10 @@ EXAMPLE_RULES = [
 ]
 
 URL_RE = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
+# dominios escritos "en crudo" (tests.github.com, sin esquema)
+BARE_DOMAIN_RE = re.compile(
+    r'\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+'
+    r'[a-zA-Z]{2,}(?:/[^\s<>"\']*)?')
 SCHEME_RE = re.compile(r'^https?://', re.IGNORECASE)
 
 
@@ -83,6 +90,13 @@ def log(msg, debug=False, config=None):
             f.write('[%s] %s\n' % (stamp, msg))
     except OSError:
         pass
+
+
+def save_config(cfg):
+    """Escribe la config; el FileMonitor la recarga en caliente."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
 
 
 def load_config():
@@ -135,13 +149,15 @@ def domain_matches(host, pattern, case_sensitive=False):
         host = host.lower()
         pattern = pattern.lower()
     pattern = pattern.strip().lstrip('.')
+    if pattern.startswith('*.'):
+        pattern = pattern[2:].lstrip('.')
     if not pattern:
         return False
-    if pattern.startswith('*.'):
-        base = _strip_www(pattern[2:].lstrip('.'))
-        host_n = _strip_www(host)
-        return host_n == base or host_n.endswith('.' + base)
-    return _strip_www(host) == _strip_www(pattern)
+    base = _strip_www(pattern)
+    host_n = _strip_www(host)
+    # 'dominio' y '*.dominio' cubren el dominio y sus subdominios
+    # (tests.github.com matchea la regla 'github.com')
+    return host_n == base or host_n.endswith('.' + base)
 
 
 def _split_pattern(pattern):
@@ -153,29 +169,45 @@ def _split_pattern(pattern):
     return pattern, None
 
 
+def _domain_candidates(text):
+    """(host, path, raw) de URLs con esquema y de dominios en crudo."""
+    candidates = []
+    extracted = extract_url(text)
+    if extracted is not None:
+        candidates.append(extracted)
+    for m in BARE_DOMAIN_RE.finditer(text):
+        raw = m.group(0).rstrip('.,;')
+        head, _, path = raw.partition('/')
+        candidates.append((head.lower(), ('/' + path) if path else '', raw))
+    return candidates
+
+
 def url_matches(text, pattern, case_sensitive=False):
-    """Match de un patrón contra el primer URL del texto.
+    """Match de un patrón contra los dominios/URLs del texto.
 
     Formatos de patrón:
-      - 'dominio'            -> match exacto del hostname
-      - '*.dominio'          -> dominio y subdominios
+      - 'dominio'            -> dominio y subdominios
+      - '*.dominio'          -> idem (alias explícito)
       - 'dominio/ruta*'      -> hostname + glob sobre la ruta
       - '*.dominio/ruta*'    -> wildcard de dominio + glob de ruta
+
+    Los dominios en crudo (sin esquema) también cuentan.
     """
-    extracted = extract_url(text)
-    if extracted is None:
-        return False
-    host, path, _ = extracted
     host_pat, path_pat = _split_pattern(pattern)
-    if not host_pat or not domain_matches(host, host_pat, case_sensitive):
+    if not host_pat:
         return False
-    if path_pat is None:
-        return True
-    p = path.lstrip('/')
-    q = path_pat
-    if not case_sensitive:
-        p, q = p.lower(), q.lower()
-    return fnmatch.fnmatch(p, q)
+    for host, path, _raw in _domain_candidates(text):
+        if not domain_matches(host, host_pat, case_sensitive):
+            continue
+        if path_pat is None:
+            return True
+        p = path.lstrip('/')
+        q = path_pat
+        if not case_sensitive:
+            p, q = p.lower(), q.lower()
+        if fnmatch.fnmatch(p, q):
+            return True
+    return False
 
 
 def find_first_match(text, config):
@@ -264,7 +296,7 @@ def describe_widget(widget):
 # Plugin
 # ----------------------------------------------------------------------
 
-class UrlGuardPlugin(GObject.Object, Peas.Activatable):
+class UrlGuardPlugin(GObject.Object, Peas.Activatable, PeasGtk.Configurable):
     """Aplica reglas de ocultar/enmascarar/colorear al menú de Diodon."""
 
     __gtype_name__ = 'UrlGuardPlugin'
@@ -300,6 +332,51 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
             len(self.config.get('rules', [])),
             self.config.get('verbose', False)))
 
+        # el menú del indicador se lo pinta gnome-shell vía dbusmenu, que
+        # no soporta color por item; este comando abre el menú propio de
+        # Diodon (GtkMenu), donde mask/color/hide sí se ven. Asignable a
+        # un atajo en Configuración -> Teclado -> Atajos personalizados
+        self._showmenu_action = register_cli_action(
+            self.controller, 'showmenu', self._on_showmenu,
+            'Show Diodon recent menu (with url-guard styling)', log)
+
+        # Diodon carga historial y menú de forma asíncrona al arrancar:
+        # al activar pueden no existir todavía (y el emit del menú de
+        # arranque ocurre antes de que el plugin esté activo). Se
+        # reintenta tras un momento para no dejar el menú sin procesar.
+        GLib.timeout_add(1500, self._startup_retry)
+
+        # red de seguridad: algunos rebuilds del menú no alcanzan al
+        # plugin por la señal; detectar objetos de menú nuevos cada
+        # segundo y procesarlos (el hook 'show' los cubre al pintar)
+        self._poll_id = GLib.timeout_add(1000, self._poll_menu)
+
+    def _on_showmenu(self, action, parameter):
+        try:
+            self.controller.show_history()
+        except Exception as e:
+            log('showmenu error: %s' % e)
+
+    def _poll_menu(self):
+        try:
+            menu = self.controller.get_recent_menu()
+            if menu is not None and menu is not getattr(
+                    self, '_last_processed_menu', None):
+                self._process_menu(menu)
+        except Exception as e:
+            log('poll error: %s' % e)
+        return True
+
+    def _startup_retry(self):
+        try:
+            menu = self.controller.get_recent_menu()
+            if menu is not None:
+                self._process_menu(menu)
+            self._purge_existing()
+        except Exception as e:
+            log('startup retry error: %s' % e)
+        return False
+
     def do_deactivate(self):
         try:
             if getattr(self, '_menu_id', None):
@@ -310,6 +387,12 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
                 self._config_monitor.cancel()
             if getattr(self, '_config_debounce_cb', None) is not None:
                 self._config_debounce_cb.cancel()
+            if getattr(self, '_poll_id', None) is not None:
+                GLib.source_remove(self._poll_id)
+                self._poll_id = None
+            app = Gio.Application.get_default()
+            if app is not None:
+                app.remove_action('showmenu')
             log('deactivated')
         except Exception as e:
             log('deactivate error: %s' % e)
@@ -442,6 +525,7 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
     # ------------------------------------------------------------------
 
     def _process_menu(self, menu):
+        self._last_processed_menu = menu
         hidden = 0
         masked = 0
         colored = 0
@@ -472,6 +556,7 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
 
             if action == 'mask':
                 label.set_text(mask_text(text, self.config))
+                text = label.get_text() or ''
                 masked += 1
                 log('masked item: %r -> %r' % (text[:60], mask_text(text, self.config)),
                     debug=True, config=self.config)
@@ -481,8 +566,17 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
                 rgba = parse_color(color)
                 if rgba is not None:
                     try:
-                        label.override_color(Gtk.StateFlags.NORMAL, rgba)
+                        # markup Pango gana siempre al tema/CSS; el
+                        # override_color legacy del GTK3 no se pintaba
+                        hex_color = '#%02x%02x%02x' % (
+                            int(rgba.red * 255), int(rgba.green * 255),
+                            int(rgba.blue * 255))
+                        label.set_markup(
+                            '<span foreground="%s">%s</span>' % (
+                                hex_color, GLib.markup_escape_text(text)))
                         colored += 1
+                        log('colored item: %r' % text[:60],
+                            debug=True, config=self.config)
                     except Exception as e:
                         log('could not colorize: %s' % e)
 
@@ -499,6 +593,19 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
                 log('widgets without label: %s' % '; '.join(diagnostics))
             self._dump_menu(menu)
 
+        # enganchar 'show' del menú procesado: si el menú se
+        # reconstruyó sin que la señal alcanzara al plugin (arranque),
+        # los labels llegan crudos; se reprocesan justo antes de pintar
+        if menu is not getattr(self, '_show_hooked_menu', None):
+            self._show_hooked_menu = menu
+            menu.connect_after('show', self._on_menu_show)
+
+    def _on_menu_show(self, menu):
+        try:
+            self._process_menu(menu)
+        except Exception as e:
+            log('show processing error: %s' % e)
+
     def _dump_menu(self, menu):
         lines = []
         for i, child in enumerate(menu.get_children()):
@@ -512,3 +619,97 @@ class UrlGuardPlugin(GObject.Object, Peas.Activatable):
             lines.append('  [%d] %s label=%r' % (
                 i, describe_widget(child), text))
         log('menu state after processing:\n' + '\n'.join(lines))
+
+    # ------------------------------------------------------------------
+    # UI de configuración: Preferences -> Plugins -> URL Guard ->
+    # Preferences (libpeas-gtk habilita el botón cuando la clase
+    # implementa PeasGtk.Configurable)
+    # ------------------------------------------------------------------
+
+    ACTIONS = ('hide', 'mask', 'color', 'block')
+
+    def do_create_configure_widget(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+
+        intro = Gtk.Label(label='Reglas por URL (gana la primera que coincida):')
+        intro.set_xalign(0.0)
+        box.pack_start(intro, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_size_request(-1, 220)
+        self._rules_list = Gtk.ListBox()
+        scroll.add(self._rules_list)
+        box.pack_start(scroll, True, True, 0)
+
+        add_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._pattern_entry = Gtk.Entry()
+        self._pattern_entry.set_placeholder_text(
+            'dominio, *.dominio o dominio/ruta/*')
+        self._pattern_entry.set_hexpand(True)
+        self._action_combo = Gtk.ComboBoxText()
+        for action in self.ACTIONS:
+            self._action_combo.append_text(action)
+        self._action_combo.set_active(0)
+        self._color_button = Gtk.ColorButton()
+        add_box.pack_start(self._pattern_entry, True, True, 0)
+        add_box.pack_start(self._action_combo, False, False, 0)
+        add_box.pack_start(self._color_button, False, False, 0)
+        add_button = Gtk.Button(label='Agregar')
+        add_button.connect('clicked', self._on_add_rule)
+        add_box.pack_start(add_button, False, False, 0)
+        box.pack_start(add_box, False, False, 0)
+
+        hint = Gtk.Label(label='Los cambios se aplican al instante (hot-reload).')
+        hint.set_xalign(0.0)
+        box.pack_start(hint, False, False, 0)
+
+        self._rebuild_rules_list()
+        box.show_all()
+        return box
+
+    def _rebuild_rules_list(self):
+        for row in self._rules_list.get_children():
+            self._rules_list.remove(row)
+        for i, rule in enumerate(load_config().get('rules', [])):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            pattern = Gtk.Label(label=rule.get('pattern', '?'))
+            pattern.set_xalign(0.0)
+            pattern.set_ellipsize(Pango.EllipsizeMode.END)
+            action = Gtk.Label(label=rule.get('action', 'color'))
+            remove = Gtk.Button(label='Quitar')
+            remove.connect('clicked', self._on_remove_rule, i)
+            row.pack_start(pattern, True, True, 0)
+            row.pack_start(action, False, False, 0)
+            row.pack_start(remove, False, False, 0)
+            self._rules_list.add(row)
+        self._rules_list.show_all()
+
+    def _on_add_rule(self, button):
+        pattern = self._pattern_entry.get_text().strip()
+        if not pattern:
+            return
+        rule = {'pattern': pattern,
+                'action': self._action_combo.get_active_text()}
+        if rule['action'] == 'color':
+            rgba = self._color_button.get_rgba()
+            rule['color'] = '#%02x%02x%02x' % (
+                int(rgba.red * 255), int(rgba.green * 255),
+                int(rgba.blue * 255))
+        cfg = load_config()
+        cfg.setdefault('rules', []).append(rule)
+        save_config(cfg)
+        self._pattern_entry.set_text('')
+        self._rebuild_rules_list()
+        log('regla agregada desde la UI: %s (%s)' % (
+            pattern, rule['action']))
+
+    def _on_remove_rule(self, button, index):
+        cfg = load_config()
+        rules = cfg.get('rules', [])
+        if 0 <= index < len(rules):
+            removed = rules.pop(index)
+            save_config(cfg)
+            log('regla quitada desde la UI: %s' % removed.get('pattern'))
+        self._rebuild_rules_list()

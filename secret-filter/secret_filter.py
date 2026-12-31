@@ -26,8 +26,11 @@ import gi
 
 gi.require_version('Diodon', '1.0')
 gi.require_version('Gtk', '3.0')
+gi.require_version('Pango', '1.0')
 gi.require_version('Peas', '1.0')
-from gi.repository import GObject, Peas, Diodon, GLib, Gio, Gtk  # noqa: E402
+gi.require_version('PeasGtk', '1.0')
+from gi.repository import (  # noqa: E402
+    GObject, Peas, PeasGtk, Diodon, GLib, Gio, Gtk, Pango)
 
 import json
 import os
@@ -90,6 +93,13 @@ def log(msg, debug=False, config=None):
             f.write('[%s] %s\n' % (stamp, msg))
     except OSError:
         pass
+
+
+def save_config(cfg):
+    """Escribe la config; el FileMonitor la recarga en caliente."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
 
 
 def load_config():
@@ -271,7 +281,8 @@ def describe_widget(widget):
 # Plugin
 # ----------------------------------------------------------------------
 
-class SecretFilterPlugin(GObject.Object, Peas.Activatable):
+class SecretFilterPlugin(
+        GObject.Object, Peas.Activatable, PeasGtk.Configurable):
     """Detecta y protege secretos en el historial de Diodon."""
 
     __gtype_name__ = 'SecretFilterPlugin'
@@ -565,3 +576,160 @@ class SecretFilterPlugin(GObject.Object, Peas.Activatable):
             app.send_notification('diodon-secret-filter', notification)
         except Exception as e:
             log('notify error: %s' % e)
+
+    # ------------------------------------------------------------------
+    # UI de configuración: Preferences -> Plugins -> Secret Filter ->
+    # Preferences (PeasGtk.Configurable)
+    # ------------------------------------------------------------------
+
+    ACTIONS = ('mask', 'block')
+
+    def do_create_configure_widget(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+
+        grid = Gtk.Grid(column_spacing=16, row_spacing=4)
+        self._chk_enabled = Gtk.CheckButton(label='Activar plugin')
+        self._chk_notify = Gtk.CheckButton(label='Notificar al actuar')
+        self._chk_verbose = Gtk.CheckButton(label='Log detallado')
+        self._chk_builtin = Gtk.CheckButton(label='Usar patrones builtin')
+        grid.attach(self._chk_enabled, 0, 0, 1, 1)
+        grid.attach(self._chk_notify, 1, 0, 1, 1)
+        grid.attach(self._chk_verbose, 0, 1, 1, 1)
+        grid.attach(self._chk_builtin, 1, 1, 1, 1)
+        box.pack_start(grid, False, False, 0)
+
+        opts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        opts.pack_start(Gtk.Label(label='Acción:'), False, False, 0)
+        self._action_combo = Gtk.ComboBoxText()
+        for action in self.ACTIONS:
+            self._action_combo.append_text(action)
+        self._action_combo.connect(
+            'changed',
+            lambda c: self._cfg_changed('action', c.get_active_text()))
+        opts.pack_start(self._action_combo, False, False, 0)
+        opts.pack_start(Gtk.Label(label='Máscara:'), False, False, 0)
+        self._mask_entry = Gtk.Entry()
+        self._mask_entry.set_width_chars(3)
+        self._mask_entry.connect(
+            'changed',
+            lambda e: self._cfg_changed('mask_char', e.get_text() or '•'))
+        opts.pack_start(self._mask_entry, False, False, 0)
+        box.pack_start(opts, False, False, 0)
+
+        blabel = Gtk.Label(label='Patrones builtin (desmarca para desactivar):')
+        blabel.set_xalign(0.0)
+        box.pack_start(blabel, False, False, 0)
+        self._builtin_checks = {}
+        bscroll = Gtk.ScrolledWindow()
+        bscroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        bscroll.set_size_request(-1, 110)
+        self._builtin_list = Gtk.ListBox()
+        for name, _rx in BUILTIN_PATTERNS:
+            chk = Gtk.CheckButton(label=name)
+            chk.connect('toggled', self._on_builtin_toggled, name)
+            self._builtin_checks[name] = chk
+            self._builtin_list.add(chk)
+        bscroll.add(self._builtin_list)
+        box.pack_start(bscroll, True, True, 0)
+
+        elabel = Gtk.Label(label='Patrones extra (regex):')
+        elabel.set_xalign(0.0)
+        box.pack_start(elabel, False, False, 0)
+        escroll = Gtk.ScrolledWindow()
+        escroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        escroll.set_size_request(-1, 90)
+        self._extra_list = Gtk.ListBox()
+        escroll.add(self._extra_list)
+        box.pack_start(escroll, True, True, 0)
+        eadd = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._extra_entry = Gtk.Entry()
+        self._extra_entry.set_placeholder_text(r'\b(mi-secreto-[A-Z0-9]+)\b')
+        self._extra_entry.set_hexpand(True)
+        self._extra_entry.connect('activate', self._on_add_extra)
+        eadd.pack_start(self._extra_entry, True, True, 0)
+        add_button = Gtk.Button(label='Agregar')
+        add_button.connect('clicked', self._on_add_extra)
+        eadd.pack_start(add_button, False, False, 0)
+        box.pack_start(eadd, False, False, 0)
+
+        hint = Gtk.Label(
+            label='Los cambios se aplican al instante (hot-reload).')
+        hint.set_xalign(0.0)
+        box.pack_start(hint, False, False, 0)
+
+        self._load_into_widgets()
+        box.show_all()
+        return box
+
+    def _cfg_changed(self, key, value):
+        if getattr(self, '_loading', False):
+            return
+        cfg = load_config()
+        cfg[key] = value
+        save_config(cfg)
+
+    def _on_builtin_toggled(self, chk, name):
+        if getattr(self, '_loading', False):
+            return
+        cfg = load_config()
+        disabled = [p for p in cfg.get('disabled_patterns', []) if p != name]
+        if not chk.get_active():
+            disabled.append(name)
+        cfg['disabled_patterns'] = disabled
+        save_config(cfg)
+
+    def _on_add_extra(self, widget):
+        rx = self._extra_entry.get_text().strip()
+        if not rx:
+            return
+        cfg = load_config()
+        cfg.setdefault('extra_patterns', []).append(rx)
+        save_config(cfg)
+        self._extra_entry.set_text('')
+        self._rebuild_extra()
+        log('patrón extra agregado desde la UI: %s' % rx)
+
+    def _on_remove_extra(self, button, index):
+        cfg = load_config()
+        extras = cfg.get('extra_patterns', [])
+        if 0 <= index < len(extras):
+            removed = extras.pop(index)
+            save_config(cfg)
+            log('patrón extra quitado desde la UI: %s' % removed)
+        self._rebuild_extra()
+
+    def _rebuild_extra(self):
+        for row in self._extra_list.get_children():
+            self._extra_list.remove(row)
+        for i, rx in enumerate(load_config().get('extra_patterns', [])):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            label = Gtk.Label(label=str(rx))
+            label.set_xalign(0.0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            remove = Gtk.Button(label='Quitar')
+            remove.connect('clicked', self._on_remove_extra, i)
+            row.pack_start(label, True, True, 0)
+            row.pack_start(remove, False, False, 0)
+            self._extra_list.add(row)
+        self._extra_list.show_all()
+
+    def _load_into_widgets(self):
+        self._loading = True
+        try:
+            cfg = load_config()
+            self._chk_enabled.set_active(cfg.get('enabled', True))
+            self._chk_notify.set_active(cfg.get('notify', True))
+            self._chk_verbose.set_active(cfg.get('verbose', False))
+            self._chk_builtin.set_active(
+                cfg.get('use_builtin_patterns', True))
+            action = cfg.get('action', 'mask')
+            if action in self.ACTIONS:
+                self._action_combo.set_active(self.ACTIONS.index(action))
+            self._mask_entry.set_text(cfg.get('mask_char', '•'))
+            disabled = set(cfg.get('disabled_patterns', []))
+            for name, chk in self._builtin_checks.items():
+                chk.set_active(name not in disabled)
+            self._rebuild_extra()
+        finally:
+            self._loading = False

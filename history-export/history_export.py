@@ -23,8 +23,10 @@ Logs: ~/.local/state/diodon/history-export.log
 import gi
 
 gi.require_version('Diodon', '1.0')
+gi.require_version('Gtk', '3.0')
 gi.require_version('Peas', '1.0')
-from gi.repository import GObject, Peas, Diodon, GLib, Gio  # noqa: E402
+gi.require_version('PeasGtk', '1.0')
+from gi.repository import GObject, Peas, PeasGtk, Diodon, GLib, Gio, Gtk  # noqa: E402
 
 import json
 import os
@@ -115,7 +117,8 @@ def item_to_record(item):
 # Plugin
 # ----------------------------------------------------------------------
 
-class HistoryExportPlugin(GObject.Object, Peas.Activatable):
+class HistoryExportPlugin(
+        GObject.Object, Peas.Activatable, PeasGtk.Configurable):
     """Exporta el historial del portapapeles a JSONL bajo demanda."""
 
     __gtype_name__ = 'HistoryExportPlugin'
@@ -194,3 +197,26 @@ class HistoryExportPlugin(GObject.Object, Peas.Activatable):
                 log('export done: %d items -> %s' % (count, out))
             except OSError as e:
                 log('export error (writing %s): %s' % (out, e))
+
+    # ------------------------------------------------------------------
+    # UI de configuración: Preferences -> Plugins -> History Export ->
+    # Preferences (PeasGtk.Configurable). El plugin no tiene opciones:
+    # se muestra el uso y los campos del export.
+    # ------------------------------------------------------------------
+
+    def do_create_configure_widget(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+        label = Gtk.Label()
+        label.set_line_wrap(True)
+        label.set_xalign(0.0)
+        label.set_markup(
+            'Este plugin no tiene opciones configurables.\n\n'
+            'Uso: <tt>diodon export [archivo.jsonl]</tt> — exporta el\n'
+            'historial del portapapeles a JSONL (sin fecha: Diodon 1.13\n'
+            'devuelve NULL en get_date_copied).\n'
+            'Campos: origin, checksum, label, category, type, text.\n'
+            'Logs: ~/.local/state/diodon/history-export.log')
+        box.pack_start(label, True, True, 0)
+        box.show_all()
+        return box

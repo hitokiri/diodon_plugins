@@ -1,0 +1,9 @@
+# repo de referencia (clon externo, solo lectura)
+diodon-plugins-ref/
+
+# artefactos del scanner de SonarQube
+.scannerwork/
+
+# Python
+__pycache__/
+*.pyc

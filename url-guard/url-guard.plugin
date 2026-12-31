@@ -1,0 +1,7 @@
+[Plugin]
+Module=url_guard
+Loader=python
+Name=URL Guard
+Description=Oculta, enmascara o colorea items del historial por dominio
+Authors=hiko
+Copyright=Copyright © 2026 hiko

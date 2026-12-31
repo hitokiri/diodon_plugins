@@ -1,0 +1,6 @@
+[Plugin]
+Module=probe2
+Loader=python
+Name=Probe2
+Description=Sonda de diagnostico 2
+Authors=hiko

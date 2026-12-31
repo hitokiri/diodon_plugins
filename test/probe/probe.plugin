@@ -1,0 +1,6 @@
+[Plugin]
+Module=probe
+Loader=python
+Name=Probe
+Description=Plugin minimo de diagnostico
+Authors=hiko

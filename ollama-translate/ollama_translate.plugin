@@ -1,0 +1,7 @@
+[Plugin]
+Module=ollama_translate
+Loader=python
+Name=Ollama Translate
+Description=Traduce el texto del portapapeles usando un modelo local de Ollama
+Authors=hiko
+Copyright=Copyright © 2026 hiko

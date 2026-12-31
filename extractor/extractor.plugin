@@ -1,0 +1,7 @@
+[Plugin]
+Module=extractor
+Loader=python
+Name=Extractor
+Description=Extrae emails, URLs, IPs y teléfonos del portapapeles y los agrega como items
+Authors=hiko
+Copyright=Copyright © 2026 hiko

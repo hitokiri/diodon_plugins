@@ -18,6 +18,9 @@ portapapeles GTK+) desarrollados en **Python** vía libpeas.
 ├── history-export/         # exporta el historial a JSONL
 │   ├── history-export.plugin
 │   └── history_export.py
+├── extractor/              # extrae emails/URLs/IPs/teléfonos como items
+│   ├── extractor.plugin
+│   └── extractor.py
 ├── test/
 │   ├── mock-ollama.py      # mock de la API de Ollama para probar sin modelo
 │   ├── probe/              # sondas de diagnóstico del loader
@@ -38,8 +41,16 @@ PEAS_PLUGIN_LOADERS_DIR=$HOME/.local/lib/peas-loaders setsid diodon &
 1. Compila `Diodon-1.0.typelib` desde el GIR que instala `diodon-dev`
 2. Enlaza los plugins en `~/.local/share/diodon/plugins/`
 3. Crea el shim del loader de Python (ver [notas técnicas](#notas-técnicas))
-4. Crea el override de autostart de usuario con `PEAS_PLUGIN_LOADERS_DIR`
+4. Crea los overrides de usuario (autostart y `.desktop` de la rejilla de
+   apps) con `PEAS_PLUGIN_LOADERS_DIR`
 5. Activa los plugins en `gsettings net.launchpad.Diodon.plugins`
+
+> **Ojo**: si lanzas `diodon` a mano desde una terminal sin exportar
+> `PEAS_PLUGIN_LOADERS_DIR`, libpeas busca `libpythonloader.so` en su
+> directorio de sistema y **todos los plugins python dejan de funcionar**
+> (queda solo el indicador Vala). Los overrides de autostart y de la
+> rejilla de apps cubren los casos normales; para terminal, exporta la
+> variable antes de lanzarlo.
 
 Requisitos: `diodon`, `diodon-dev` (GIR + headers), `libpeas-1.0-0` con
 `libpython3loader.so`, `python3-gi`, `g-ir-compiler`.
@@ -52,9 +63,10 @@ Traduce texto copiado al portapapeles usando un servidor
 ### Modos
 
 - **Automático** (configurable): cada item de texto nuevo que llega al
-  portapapeles se traduce (auto-detecta el idioma origen) y la traducción
-  se agrega al historial de Diodon como un item más. Se pega desde el menú
-  de siempre.
+  portapapeles se traduce y la traducción se agrega al historial de Diodon
+  como un item más. Se pega desde el menú de siempre. Con `postprocess: true`
+  la traducción pasa por una segunda llamada a Ollama con un prompt editable
+  para mejorarla (post-proceso estilo "refinar traducción").
 - **Manual**:
   ```bash
   diodon translate                 # traduce el item actual del portapapeles
@@ -65,20 +77,26 @@ Traduce texto copiado al portapapeles usando un servidor
 ### Configuración
 
 `~/.config/diodon/ollama-translate.json` (se crea con defaults al primer
-arranque; el plugin la recarga en caliente al editarla):
+arranque; el plugin la recarga en caliente al editarla). También hay UI en
+**Preferencias → Plugins → ollama-translate**: el combo de modelos se llena
+con los que sirve Ollama (`/api/tags`, botón *Actualizar*), los idiomas
+de→hacia y el prompt de post-proceso.
 
 | clave | default | descripción |
 |---|---|---|
 | `enabled` | `true` | mata interruptor del plugin |
 | `auto_translate` | `true` | traducción automática al copiar |
-| `model` | `gemma3:12b-it-qat` | modelo de Ollama a usar |
-| `target_language` | `es` | idioma destino |
+| `model` | `gemma3:12b-it-qat` | modelo de Ollama a usar (combo con los servidos) |
+| `from_language` | `""` | idioma origen (combo de siglas; `auto` = detectar) |
+| `target_language` | `es` | idioma destino (combo de siglas) |
 | `ollama_url` | `http://localhost:11434` | servidor Ollama |
 | `min_length` / `max_length` | `3` / `5000` | filtros de tamaño del texto |
 | `timeout` | `120` | timeout HTTP en segundos |
 | `temperature` | `0.2` | temperatura del modelo |
 | `clipboard_types` | `["CLIPBOARD"]` | también puede incluir `"PRIMARY"` |
 | `dedup_seconds` | `90` | no re-traducir texto recién traducido |
+| `postprocess` | `false` | segunda pasada para mejorar la traducción |
+| `postprocess_prompt` | ver código | plantilla del post-proceso; placeholders `{lang}` y `{text}` |
 | `verbose` | `false` | log detallado (textos copiados/traducciones) |
 
 ### Logs
@@ -115,12 +133,13 @@ prioridad).
 
 ### Patrones
 
-Los patrones se comparan contra el primer URL (`http(s)://...`) del item:
+Los patrones se comparan contra los dominios/URLs del item (con esquema
+`http(s)://...` o en crudo, p. ej. `tests.github.com`):
 
 | patrón | matchea |
 |---|---|
-| `banco.chase.com` | el dominio exacto (con o sin `www.`) |
-| `*.chase.com` | `chase.com` y cualquier subdominio |
+| `banco.chase.com` | el dominio y sus subdominios (con o sin `www.`) |
+| `*.chase.com` | alias explícito de lo anterior |
 | `github.com/diodon-dev/*` | dominio + glob sobre la ruta |
 | `*.interna.corp/admin/*` | wildcard de dominio + glob de ruta |
 
@@ -185,6 +204,18 @@ procesar.
   enmascarar también en la búsqueda de Diodon
 - purga opcional de items ya existentes que matcheen reglas `block`
 - interactuar con ollama-translate: no traducir items bloqueados
+
+### Colores y el menú del indicador
+
+El menú que se ve al clickear el icono de la bandeja lo pinta
+gnome-shell vía **dbusmenu** (extensión `ubuntu-appindicators`), que no
+soporta color de texto por item: ahí se ven `mask`, `hide` y `block`
+(nivel de texto), pero no `color`.
+
+`diodon showmenu` (comando de url-guard) abre el menú propio de Diodon
+(GtkMenu), donde todas las acciones sí se aplican, incluido el color.
+Asígnale un atajo: Configuración → Teclado → Ver y personalizar atajos →
+Atajos personalizados → comando `diodon showmenu`.
 
 ## Plugin: secret-filter
 
@@ -304,6 +335,11 @@ Logs: `~/.local/state/diodon/history-export.log`.
 - El plugin recibe el `Diodon.Controller` en la propiedad `object`.
 - Activar/desactivar: `gsettings set net.launchpad.Diodon.plugins
   active-plugins "['ollama_translate']"`.
+- Cada plugin implementa `PeasGtk.Configurable`: en Preferencias → Plugins,
+  al seleccionar un plugin el botón **Preferences** habilita una UI de
+  configuración (reglas de url-guard, patrones de secret-filter, opciones
+  de ollama-translate; history-export muestra su uso) que escribe el JSON
+  y se aplica al instante vía hot-reload.
 
 ## Seguridad
 
@@ -403,6 +439,30 @@ Cosas rotas/inesperadas encontradas en el camino (Ubuntu 24.04, Diodon
    Un `json.dump` puede disparar 2-3 recargas de configuración; ambos
    plugins hacen debounce con `GLib.timeout_add(400, ...)`.
 
+## Plugin: extractor
+
+Al copiar texto, extrae **emails, URLs, IPv4 y teléfonos** y agrega cada
+valor único como un item nuevo del historial (origin `extractor`), para
+pegarlo desde el menú sin seleccionarlo del texto original.
+
+- Deduplicación: no repite un valor dentro de `dedup_seconds` (default 300).
+- Anti-loop: los items con origin `extractor` no se reprocesan.
+- Heurística de teléfonos: exige 9-15 dígitos y `+` o separadores, para no
+  tragar fechas (`2026-12-30`) ni versiones (`1.2.3`).
+- UI en Preferencias → Plugins → Extractor: tipos a extraer, dedup, máximo
+  por item y log detallado (aplicación instantánea).
+- El log (`~/.local/state/diodon/extractor.log`) no registra contenido.
+
+Config: `~/.config/diodon/extractor.json`
+
+| clave | default | descripción |
+|---|---|---|
+| `enabled` | `true` | mata interruptor del plugin |
+| `extract_urls` / `extract_emails` / `extract_ips` / `extract_phones` | `true` | qué tipos extraer |
+| `dedup_seconds` | `300` | ventana para no repetir valores |
+| `max_per_item` | `20` | límite de valores agregados por item |
+| `verbose` | `false` | log de conteos por item |
+
 ## Roadmap
 
 - [x] `url-guard`: ocultar/enmascarar/colorear URLs del menú
@@ -412,7 +472,16 @@ Cosas rotas/inesperadas encontradas en el camino (Ubuntu 24.04, Diodon
 - [x] url-guard: purga del historial de items existentes con `block`
       (al activar y al recargar config, con debounce)
 - [x] `history-export`: exportar el historial a JSONL (`diodon export`)
+- [x] `extractor`: agrega como items los emails/URLs/IPs/teléfonos
+      detectados al copiar texto
 - [ ] Prueba con el modelo real de Ollama (cuando el sistema esté libre)
 - [ ] ~~url-guard: enmascarar en búsqueda~~ descartado: la UI de búsqueda
       de Diodon no está expuesta en el typelib
-- [ ] Posibles: OCR de imágenes, snippets
+- [ ] Posibles (brainstorm, futuras mejoras):
+  - OCR de imágenes (tesseract sobre items de imagen)
+  - snippets (expandir fragmentos guardados con placeholders)
+  - qr-code (generar un QR de URL/texto como imagen)
+  - encode-tools (base64 / url-encode / hex / JWT decode / JSON formateado)
+  - summarize (resumen de textos largos vía Ollama)
+  - text-tools (mayúsculas/camel/snake/trim/quitar saltos)
+  - calc (evaluar expresiones matemáticas del portapapeles)

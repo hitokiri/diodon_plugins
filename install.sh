@@ -20,7 +20,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 PLUGINS_DIR="$HOME/.local/share/diodon/plugins"
 LOADERS_DIR="$HOME/.local/lib/peas-loaders"
 GIR_DIR="$HOME/.local/share/gir-1.0"
-PLUGINS=(ollama-translate url-guard secret-filter history-export)   # nuevos plugins aquí
+PLUGINS=(ollama-translate url-guard secret-filter history-export extractor)   # nuevos plugins aquí
 
 # --- 1. typelib de Diodon ---------------------------------------------------
 GIR="/usr/share/gir-1.0/Diodon-1.0.gir"
@@ -92,6 +92,21 @@ Terminal=false
 Categories=GTK;GNOME;Utility;
 EOF
     echo "[4/5] autostart de usuario creado (no existía entrada de sistema)"
+fi
+
+# override del .desktop de usuario: el lanzado desde la rejilla de apps
+# (y cualquier lanzador que use esta entrada) también lleva la variable
+DESKTOP_SYS="/usr/share/applications/diodon.desktop"
+DESKTOP_USER="$HOME/.local/share/applications/diodon.desktop"
+if [ -f "$DESKTOP_SYS" ]; then
+    mkdir -p "$(dirname "$DESKTOP_USER")"
+    if grep -q '^Exec=env PEAS_PLUGIN_LOADERS_DIR' "$DESKTOP_USER" 2>/dev/null; then
+        echo "[4/5] override de .desktop ya actualizado"
+    else
+        sed "s|^Exec=diodon|Exec=env PEAS_PLUGIN_LOADERS_DIR=$LOADERS_DIR diodon|" \
+            "$DESKTOP_SYS" > "$DESKTOP_USER"
+        echo "[4/5] override de .desktop creado (rejilla de apps con variable)"
+    fi
 fi
 
 # --- 5. activación en gsettings --------------------------------------------------
